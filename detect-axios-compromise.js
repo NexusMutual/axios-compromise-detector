@@ -481,6 +481,174 @@ function phase2() {
 
   console.log();
 
+  // ── Targeted path checks ──
+
+  const shasums = Object.keys(MALICIOUS_SHASUMS);
+
+  // 2.1: Global node_modules
+  console.log('  Checking global node_modules...');
+  if (globalNodeModules.length === 0) {
+    printOk('No global node_modules to check');
+  } else {
+    let gnmFound = false;
+    for (const gnm of globalNodeModules) {
+      const pkgDir = path.join(gnm, 'plain-crypto-js');
+      const stat = safeStat(pkgDir);
+      if (stat) {
+        const setupJs = path.join(pkgDir, 'setup.js');
+        if (safeStat(setupJs)) {
+          printCritical(`plain-crypto-js with setup.js found in global node_modules: ${pkgDir}`, pkgDir);
+        } else {
+          printHigh(`plain-crypto-js found in global node_modules: ${pkgDir}`, pkgDir);
+        }
+        gnmFound = true;
+      }
+    }
+    if (!gnmFound) printOk('plain-crypto-js not found in global node_modules');
+  }
+
+  // 2.2: npm cache index
+  console.log('  Checking npm cache...');
+  if (!npmCache) {
+    printOk('npm cache not found — skipping');
+  } else {
+    const indexDir = path.join(npmCache, '_cacache', 'index-v5');
+    if (!isDirectory(indexDir)) {
+      printOk('npm cache index dir not present — skipping');
+    } else {
+      const patterns = ['plain-crypto-js', ...shasums];
+      let cacheHit = false;
+      for (const pat of patterns) {
+        const result = safeExec(`grep -r -F -l ${JSON.stringify(pat)} ${JSON.stringify(indexDir)}`);
+        if (result) {
+          for (const f of result.split('\n').filter(Boolean)) {
+            printWarning(`npm cache index references ${pat}: ${f}`, f);
+          }
+          cacheHit = true;
+        }
+      }
+      if (!cacheHit) printOk('npm cache index clean');
+    }
+  }
+
+  // 2.3: npx cache
+  console.log('  Checking npx cache...');
+  if (!npxCache) {
+    printOk('npx cache not found — skipping');
+  } else {
+    const result = safeExec(`find ${JSON.stringify(npxCache)} -type d \\( -name "plain-crypto-js" -o -name "plain-crypto-js@*" \\)`);
+    if (result) {
+      for (const f of result.split('\n').filter(Boolean)) {
+        printHigh(`plain-crypto-js found in npx cache: ${f}`, f);
+      }
+    } else {
+      printOk('npx cache clean');
+    }
+  }
+
+  // 2.4: pnpm store index
+  console.log('  Checking pnpm store...');
+  if (!pnpmStore) {
+    printOk('pnpm store not found — skipping');
+  } else {
+    const pnpmIndexDir = path.join(pnpmStore, 'v10', 'index');
+    if (!isDirectory(pnpmIndexDir)) {
+      printOk('pnpm store index dir not present — skipping');
+    } else {
+      const result = safeExec(`grep -r -F -l "plain-crypto-js" ${JSON.stringify(pnpmIndexDir)}`);
+      if (result) {
+        for (const f of result.split('\n').filter(Boolean)) {
+          printWarning(`pnpm store index references plain-crypto-js: ${f}`, f);
+        }
+      } else {
+        printOk('pnpm store index clean');
+      }
+    }
+  }
+
+  // 2.6: yarn classic cache
+  console.log('  Checking yarn caches...');
+  if (yarnClassicCache) {
+    const result = safeExec(`find ${JSON.stringify(yarnClassicCache)} -name "plain-crypto-js*"`);
+    if (result) {
+      for (const f of result.split('\n').filter(Boolean)) {
+        printWarning(`plain-crypto-js found in yarn classic cache: ${f}`, f);
+      }
+    } else {
+      printOk('yarn classic cache clean');
+    }
+  } else {
+    printOk('yarn classic cache not found — skipping');
+  }
+
+  // 2.7: yarn berry cache
+  if (yarnBerryCache) {
+    const result = safeExec(`find ${JSON.stringify(yarnBerryCache)} -name "plain-crypto-js*"`);
+    if (result) {
+      for (const f of result.split('\n').filter(Boolean)) {
+        printWarning(`plain-crypto-js found in yarn berry cache: ${f}`, f);
+      }
+    } else {
+      printOk('yarn berry cache clean');
+    }
+  } else {
+    printOk('yarn berry cache not found — skipping');
+  }
+
+  // 2.8: bun cache
+  console.log('  Checking bun cache...');
+  if (bunCache) {
+    const bunPkg = path.join(bunCache, 'plain-crypto-js@4.2.1');
+    if (safeStat(bunPkg)) {
+      printWarning(`plain-crypto-js@4.2.1 found in bun cache: ${bunPkg}`, bunPkg);
+    } else {
+      printOk('bun cache clean');
+    }
+  } else {
+    printOk('bun cache not found — skipping');
+  }
+
+  // 2.9 / 2.10: temp dirs and trash dirs
+  const systemDirs = [
+    ...tempDirs.map(d => ({ path: d, label: 'temp dir' })),
+    ...trashDirs.map(d => ({ path: d, label: 'trash dir' })),
+  ];
+  if (systemDirs.length > 0) {
+    console.log('  Checking temp and trash dirs...');
+    let systemHit = false;
+    for (const { path: dir, label } of systemDirs) {
+      const result = safeExec(`find ${JSON.stringify(dir)} -maxdepth 5 -type d \\( -name "plain-crypto-js" -o -name "plain-crypto-js@*" \\) 2>/dev/null`);
+      if (result) {
+        for (const f of result.split('\n').filter(Boolean)) {
+          printHigh(`plain-crypto-js found in ${label}: ${f}`, f);
+        }
+        systemHit = true;
+      }
+    }
+    if (!systemHit) printOk('Temp and trash dirs clean');
+  }
+
+  // 2.11: npm install logs
+  console.log('  Checking npm logs...');
+  if (!npmLogs) {
+    printOk('npm logs not found — skipping');
+  } else {
+    const patterns = ['plain-crypto-js', ...shasums];
+    let logHit = false;
+    for (const pat of patterns) {
+      const result = safeExec(`grep -r -F -l ${JSON.stringify(pat)} ${JSON.stringify(npmLogs)}`);
+      if (result) {
+        for (const f of result.split('\n').filter(Boolean)) {
+          printWarning(`npm log references ${pat}: ${f}`, f);
+        }
+        logHit = true;
+      }
+    }
+    if (!logHit) printOk('npm logs clean');
+  }
+
+  console.log();
+
   return {
     nodeVersionDirs,
     globalNodeModules,
