@@ -3,6 +3,7 @@
 const fs = require('fs');
 const path = require('path');
 const os = require('os');
+const crypto = require('crypto');
 const { execSync, execFileSync } = require('child_process');
 
 // ── IOC Constants ──────────────────────────────────────────────
@@ -13,17 +14,24 @@ const MALICIOUS_SHASUMS = {
   '07d889e2dadce6f3910dcbc253317d28ca61c766': 'plain-crypto-js@4.2.1',
 };
 
-const C2_IP = '142.11.206.73';
-const C2_HEX_IP = '490BCE8E';
+const C2_IPS = ['142.11.206.73', '23.254.167.216'];
+const C2_HEX_IPS = ['490BCE8E', 'D8A7FE17'];
 const C2_DOMAIN = 'sfrclak.com';
 const CAMPAIGN_ID = '6202033';
+
+const RAT_FILE_SHA256 = {
+  '/Library/Caches/com.apple.act.mond': '92ff08773995ebc8d55ec4b8e1a225d0d1e51efa4ef88b8849d0071230c9645a',
+  '/tmp/ld.py': 'fcb81618bb15edfdedfb638b4c08a2af9cac9ecfa551af135a8402bf980375cf',
+};
+const SILKBELL_SHA256 = 'e10b1fa84f1d6481625f741b69892780140d4e0e7769e7491e5f4d894c2e0e09';
+const TARBALL_SHA256 = '58401c195fe0a6204b42f5f90995ece5fab74ce7c69c67a24c61a057325af668';
 
 const RAT_PATHS = {
   darwin: ['/Library/Caches/com.apple.act.mond'],
   linux: ['/tmp/ld.py'],
 };
 
-const PROCESS_PATTERNS = ['com.apple.act.mond', 'ld.py', 'sfrclak', CAMPAIGN_ID];
+const PROCESS_PATTERNS = ['com.apple.act.mond', 'ld.py', 'sfrclak', CAMPAIGN_ID, 'WAVESHAPER'];
 
 const PRUNE_DIRS = [
   '.git',
@@ -137,6 +145,15 @@ function isDirectory(filePath) {
   return stat ? stat.isDirectory() : false;
 }
 
+function fileSha256(filePath) {
+  try {
+    const data = fs.readFileSync(filePath);
+    return crypto.createHash('sha256').update(data).digest('hex');
+  } catch {
+    return null;
+  }
+}
+
 // ── CLI Argument Parsing ───────────────────────────────────────
 
 const USAGE = `Usage: node detect-axios-compromise.js <dir> [dir ...]
@@ -208,7 +225,13 @@ function phase1() {
   for (const p of ratPaths) {
     const stat = safeStat(p);
     if (stat) {
-      printCritical(`RAT artifact found on disk: ${p}`, p);
+      const hash = fileSha256(p);
+      const knownHash = RAT_FILE_SHA256[p];
+      if (hash && knownHash && hash === knownHash) {
+        printCritical(`RAT artifact found (SHA256 confirmed WAVESHAPER.V2): ${p}`, p);
+      } else {
+        printCritical(`RAT artifact found on disk: ${p} (SHA256: ${hash || 'unreadable'})`, p);
+      }
     } else {
       printOk(`RAT artifact not found: ${p}`);
       if (plat === 'linux' && p === '/tmp/ld.py') {
@@ -244,12 +267,14 @@ function phase1() {
   let lsofAvailable = false;
   let ssAvailable = false;
 
-  const lsofOutput = safeExec(`lsof -i @${C2_IP} -n -P`);
-  if (lsofOutput !== null) {
-    lsofAvailable = true;
-    if (lsofOutput.length > 0) {
-      printCritical(`Active C2 connection detected via lsof: ${lsofOutput.split('\n')[0]}`);
-      c2Found = true;
+  for (const ip of C2_IPS) {
+    const lsofOutput = safeExec(`lsof -i @${ip} -n -P`);
+    if (lsofOutput !== null) {
+      lsofAvailable = true;
+      if (lsofOutput.length > 0) {
+        printCritical(`Active C2 connection detected via lsof to ${ip}: ${lsofOutput.split('\n')[0]}`);
+        c2Found = true;
+      }
     }
   }
 
@@ -264,8 +289,9 @@ function phase1() {
 
     if (fallbackOutput) {
       for (const line of fallbackOutput.split('\n')) {
-        if (line.includes(C2_IP)) {
-          printCritical(`Active C2 connection detected: ${line.trim()}`);
+        const matchedIp = C2_IPS.find(ip => line.includes(ip));
+        if (matchedIp) {
+          printCritical(`Active C2 connection detected to ${matchedIp}: ${line.trim()}`);
           c2Found = true;
           break;
         }
@@ -280,9 +306,13 @@ function phase1() {
         const content = fs.readFileSync(procPath, 'utf8');
         for (const line of content.split('\n')) {
           const fields = line.trim().split(/\s+/);
-          if (fields.length >= 2 && fields[1].toUpperCase().includes(C2_HEX_IP)) {
-            printCritical(`C2 connection found in ${procPath}: ${line.trim()}`);
-            c2Found = true;
+          if (fields.length >= 2) {
+            const remoteAddr = fields[1].toUpperCase();
+            const matchedHex = C2_HEX_IPS.find(h => remoteAddr.includes(h));
+            if (matchedHex) {
+              printCritical(`C2 connection found in ${procPath}: ${line.trim()}`);
+              c2Found = true;
+            }
           }
         }
       } catch {
@@ -496,8 +526,11 @@ function phase2() {
       const stat = safeStat(pkgDir);
       if (stat) {
         const setupJs = path.join(pkgDir, 'setup.js');
-        if (safeStat(setupJs)) {
-          printCritical(`plain-crypto-js with setup.js found in global node_modules: ${pkgDir}`, pkgDir);
+        const setupStat = safeStat(setupJs);
+        if (setupStat) {
+          const hash = fileSha256(setupJs);
+          const confirmed = hash === SILKBELL_SHA256 ? ' (SHA256 confirmed SILKBELL)' : '';
+          printCritical(`plain-crypto-js with setup.js found in global node_modules${confirmed}: ${pkgDir}`, pkgDir);
         } else {
           printHigh(`plain-crypto-js found in global node_modules: ${pkgDir}`, pkgDir);
         }
@@ -516,7 +549,7 @@ function phase2() {
     if (!isDirectory(indexDir)) {
       printOk('npm cache index dir not present — skipping');
     } else {
-      const patterns = ['plain-crypto-js', ...shasums];
+      const patterns = ['plain-crypto-js', ...shasums, TARBALL_SHA256];
       let cacheHit = false;
       for (const pat of patterns) {
         const result = safeExec(`grep -r -F -l ${JSON.stringify(pat)} ${JSON.stringify(indexDir)}`);
@@ -690,8 +723,11 @@ function phase3(scanRoots) {
   if (dirOutput) {
     for (const dir of dirOutput.split('\n').filter(Boolean)) {
       printHigh(`plain-crypto-js directory found: ${dir}`, dir);
-      if (safeStat(path.join(dir, 'setup.js'))) {
-        printCritical(`setup.js payload present in: ${dir}`, dir);
+      const setupPath = path.join(dir, 'setup.js');
+      if (safeStat(setupPath)) {
+        const hash = fileSha256(setupPath);
+        const confirmed = hash === SILKBELL_SHA256 ? ' (SHA256 confirmed SILKBELL)' : '';
+        printCritical(`setup.js payload present${confirmed}: ${dir}`, dir);
       }
     }
   } else {
