@@ -200,7 +200,109 @@ function computeScanRoots(userDirs) {
 
 function phase1() {
   console.log('[Phase 1] Checking for RAT artifacts...');
-  printOk('Phase 1 not yet implemented');
+
+  const plat = process.platform;
+
+  // ── 1.1 / 1.2: RAT filesystem artifacts ──
+  const ratPaths = RAT_PATHS[plat] || [];
+  for (const p of ratPaths) {
+    const stat = safeStat(p);
+    if (stat) {
+      printCritical(`RAT artifact found on disk: ${p}`, p);
+    } else {
+      printOk(`RAT artifact not found: ${p}`);
+      if (plat === 'linux' && p === '/tmp/ld.py') {
+        printNotice('/tmp may be tmpfs — absence does not rule out past compromise');
+      }
+    }
+  }
+
+  // ── 1.3: RAT processes ──
+  const psOutput = safeExec('ps aux');
+  let psLines = [];
+  if (psOutput) {
+    psLines = psOutput.split('\n').filter(line => !line.includes('detect-axios'));
+    let processFound = false;
+    for (const line of psLines) {
+      for (const pattern of PROCESS_PATTERNS) {
+        if (line.includes(pattern)) {
+          printCritical(`RAT process detected: ${line.trim()}`);
+          processFound = true;
+          break;
+        }
+      }
+    }
+    if (!processFound) {
+      printOk('No RAT processes found');
+    }
+  } else {
+    printNotice('Could not run ps aux — process check skipped');
+  }
+
+  // ── 1.4a: C2 network connections (lsof → ss/netstat fallback) ──
+  let c2Found = false;
+  let lsofAvailable = false;
+  let ssAvailable = false;
+
+  const lsofOutput = safeExec(`lsof -i @${C2_IP} -n -P`);
+  if (lsofOutput !== null) {
+    lsofAvailable = true;
+    if (lsofOutput.length > 0) {
+      printCritical(`Active C2 connection detected via lsof: ${lsofOutput.split('\n')[0]}`);
+      c2Found = true;
+    }
+  }
+
+  if (!lsofAvailable) {
+    let fallbackOutput = null;
+    if (plat === 'linux') {
+      fallbackOutput = safeExec('ss -tnp');
+      if (fallbackOutput !== null) ssAvailable = true;
+    } else if (plat === 'darwin') {
+      fallbackOutput = safeExec('netstat -na');
+    }
+
+    if (fallbackOutput) {
+      for (const line of fallbackOutput.split('\n')) {
+        if (line.includes(C2_IP)) {
+          printCritical(`Active C2 connection detected: ${line.trim()}`);
+          c2Found = true;
+          break;
+        }
+      }
+    }
+  }
+
+  // ── 1.4b: C2 zero-dep fallback (/proc/net/tcp) + process arg re-check ──
+  if (plat === 'linux' && !lsofAvailable && !ssAvailable) {
+    for (const procPath of ['/proc/net/tcp', '/proc/net/tcp6']) {
+      try {
+        const content = fs.readFileSync(procPath, 'utf8');
+        for (const line of content.split('\n')) {
+          const fields = line.trim().split(/\s+/);
+          if (fields.length >= 2 && fields[1].toUpperCase().includes(C2_HEX_IP)) {
+            printCritical(`C2 connection found in ${procPath}: ${line.trim()}`);
+            c2Found = true;
+          }
+        }
+      } catch {
+        // not readable — skip
+      }
+    }
+
+    for (const line of psLines) {
+      if (line.includes(C2_DOMAIN) || line.includes(CAMPAIGN_ID)) {
+        printCritical(`C2-related process argument detected: ${line.trim()}`);
+        c2Found = true;
+        break;
+      }
+    }
+  }
+
+  if (!c2Found) {
+    printOk('No C2 connections detected');
+  }
+
   console.log();
 }
 
