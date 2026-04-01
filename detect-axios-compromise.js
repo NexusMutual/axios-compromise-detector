@@ -307,9 +307,193 @@ function phase1() {
 }
 
 function phase2() {
-  console.log('[Phase 2] Checking known package manager locations...');
-  printOk('Phase 2 not yet implemented');
+  console.log('[Phase 2] Discovering package manager locations...');
+
+  const home = os.homedir();
+  const plat = process.platform;
+
+  // ── 2.1: Node version manager discovery ──
+  const nodeVersionDirs = [];
+
+  // nvm
+  const nvmDir = process.env.NVM_DIR || path.join(home, '.nvm');
+  const nvmVersionsDir = path.join(nvmDir, 'versions', 'node');
+  try {
+    if (isDirectory(nvmVersionsDir)) {
+      for (const entry of fs.readdirSync(nvmVersionsDir)) {
+        const full = path.join(nvmVersionsDir, entry);
+        if (isDirectory(full)) nodeVersionDirs.push(full);
+      }
+    }
+  } catch {
+    printNotice('nvm discovery failed');
+  }
+
+  // fnm
+  const fnmDirs = plat === 'darwin'
+    ? [path.join(home, 'Library', 'Application Support', 'fnm', 'node-versions')]
+    : [path.join(home, '.local', 'share', 'fnm', 'node-versions')];
+  for (const fnmDir of fnmDirs) {
+    try {
+      if (isDirectory(fnmDir)) {
+        for (const entry of fs.readdirSync(fnmDir)) {
+          const full = path.join(fnmDir, entry);
+          if (isDirectory(full)) nodeVersionDirs.push(full);
+        }
+      }
+    } catch {
+      printNotice('fnm discovery failed');
+    }
+  }
+
+  // volta
+  const voltaNodeDir = path.join(home, '.volta', 'tools', 'image', 'node');
+  try {
+    if (isDirectory(voltaNodeDir)) {
+      for (const entry of fs.readdirSync(voltaNodeDir)) {
+        const full = path.join(voltaNodeDir, entry);
+        if (isDirectory(full)) nodeVersionDirs.push(full);
+      }
+    }
+  } catch {
+    printNotice('volta discovery failed');
+  }
+
+  // Homebrew node
+  const brewPrefix = safeExec('brew --prefix node 2>/dev/null');
+  if (brewPrefix && isDirectory(brewPrefix)) {
+    nodeVersionDirs.push(brewPrefix);
+  }
+
+  // ── 2.2: Package manager root discovery (global node_modules) ──
+  const globalNodeModules = [];
+
+  for (const nodeDir of nodeVersionDirs) {
+    const npmBin = path.join(nodeDir, 'bin', 'npm');
+    try {
+      if (fs.existsSync(npmBin)) {
+        const root = safeExecFile(npmBin, ['root', '-g']);
+        if (root && isDirectory(root)) globalNodeModules.push(root);
+      }
+    } catch {
+      // skip this node version
+    }
+  }
+
+  const ambientNpmRoot = safeExec('npm root -g');
+  if (ambientNpmRoot && isDirectory(ambientNpmRoot)) {
+    if (!globalNodeModules.includes(ambientNpmRoot)) globalNodeModules.push(ambientNpmRoot);
+  }
+
+  const pnpmRoot = safeExec('pnpm root -g');
+  if (pnpmRoot && isDirectory(pnpmRoot)) {
+    if (!globalNodeModules.includes(pnpmRoot)) globalNodeModules.push(pnpmRoot);
+  }
+
+  // ── 2.3: Package manager cache/store discovery ──
+  let npmCache = null;
+  let npxCache = null;
+  let npmLogs = null;
+  let pnpmStore = null;
+  let yarnClassicCache = null;
+  let yarnBerryCache = null;
+  let bunCache = null;
+
+  const npmCacheRaw = safeExec('npm config get cache');
+  if (npmCacheRaw && isDirectory(npmCacheRaw)) {
+    npmCache = npmCacheRaw;
+    const npxDir = path.join(npmCacheRaw, '_npx');
+    if (isDirectory(npxDir)) npxCache = npxDir;
+    const logsDir = path.join(npmCacheRaw, '_logs');
+    if (isDirectory(logsDir)) npmLogs = logsDir;
+  }
+
+  const pnpmStoreRaw = safeExec('pnpm store path');
+  if (pnpmStoreRaw && isDirectory(pnpmStoreRaw)) pnpmStore = pnpmStoreRaw;
+
+  const yarnClassicDir = path.join(home, '.cache', 'yarn');
+  if (isDirectory(yarnClassicDir)) yarnClassicCache = yarnClassicDir;
+
+  const yarnBerryDir = path.join(home, '.yarn', 'berry', 'cache');
+  if (isDirectory(yarnBerryDir)) yarnBerryCache = yarnBerryDir;
+
+  const bunDir = path.join(home, '.bun', 'install', 'cache');
+  if (isDirectory(bunDir)) bunCache = bunDir;
+
+  // ── 2.4: System location discovery (temp + trash) ──
+  const tempDirs = [];
+  const trashDirs = [];
+
+  if (isDirectory('/tmp')) tempDirs.push('/tmp');
+  const tmpdir = process.env.TMPDIR;
+  if (tmpdir && tmpdir !== '/tmp' && tmpdir !== '/tmp/') {
+    const resolved = tmpdir.replace(/\/+$/, '');
+    if (isDirectory(resolved) && !tempDirs.includes(resolved)) tempDirs.push(resolved);
+  }
+  if (plat === 'darwin' && isDirectory('/var/folders')) tempDirs.push('/var/folders');
+
+  if (plat === 'darwin') {
+    const macTrash = path.join(home, '.Trash');
+    if (isDirectory(macTrash)) trashDirs.push(macTrash);
+  } else {
+    const linuxTrash = path.join(home, '.local', 'share', 'Trash');
+    if (isDirectory(linuxTrash)) trashDirs.push(linuxTrash);
+  }
+
+  // ── 2.5: Discovery summary ──
   console.log();
+  console.log('  Discovery results:');
+
+  if (nodeVersionDirs.length > 0) {
+    printOk(`Node versions: ${nodeVersionDirs.length} found`);
+    for (const d of nodeVersionDirs) console.log(`         ${d}`);
+  } else {
+    printNotice('No node version directories discovered');
+  }
+
+  if (globalNodeModules.length > 0) {
+    printOk(`Global node_modules: ${globalNodeModules.length} found`);
+    for (const d of globalNodeModules) console.log(`         ${d}`);
+  } else {
+    printNotice('No global node_modules discovered');
+  }
+
+  const caches = [
+    ['npm cache', npmCache],
+    ['npx cache', npxCache],
+    ['npm logs', npmLogs],
+    ['pnpm store', pnpmStore],
+    ['yarn classic cache', yarnClassicCache],
+    ['yarn berry cache', yarnBerryCache],
+    ['bun cache', bunCache],
+  ];
+  for (const [label, val] of caches) {
+    if (val) printOk(`${label}: ${val}`);
+    else printNotice(`${label}: not found`);
+  }
+
+  if (tempDirs.length > 0) {
+    printOk(`Temp dirs: ${tempDirs.join(', ')}`);
+  }
+  if (trashDirs.length > 0) {
+    printOk(`Trash dirs: ${trashDirs.join(', ')}`);
+  }
+
+  console.log();
+
+  return {
+    nodeVersionDirs,
+    globalNodeModules,
+    npmCache,
+    npxCache,
+    pnpmStore,
+    yarnClassicCache,
+    yarnBerryCache,
+    bunCache,
+    npmLogs,
+    tempDirs,
+    trashDirs,
+  };
 }
 
 function phase3(_scanRoots) {
