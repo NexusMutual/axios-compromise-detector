@@ -679,9 +679,8 @@ function phase3(scanRoots) {
     } catch (err) {
       if (err.message && err.message.includes('maxBuffer')) {
         printNotice('Phase 3 scan output exceeded buffer limit — scan may be incomplete.');
-        return (err.stdout || '').trim();
       }
-      return '';
+      return (err.stdout || '').trim();
     }
   }
 
@@ -695,6 +694,8 @@ function phase3(scanRoots) {
         printCritical(`setup.js payload present in: ${dir}`, dir);
       }
     }
+  } else {
+    printOk('No plain-crypto-js directories found');
   }
 
   // Pass 2: lockfile search
@@ -703,11 +704,13 @@ function phase3(scanRoots) {
   const lockfiles = lockOutput ? lockOutput.split('\n').filter(Boolean) : [];
 
   const primaryTargets = ['plain-crypto-js', ...Object.keys(MALICIOUS_SHASUMS)];
+  let lockfileHit = false;
   for (const lockfile of lockfiles) {
     for (const target of primaryTargets) {
       const hit = safeExec(`grep -F -l ${JSON.stringify(target)} ${JSON.stringify(lockfile)}`);
       if (hit) {
         printWarning(`Lockfile references ${target}: ${lockfile}`, lockfile);
+        lockfileHit = true;
       }
     }
   }
@@ -717,8 +720,15 @@ function phase3(scanRoots) {
       const context = safeExec(`grep -F -B5 -A5 ${JSON.stringify(ver)} ${JSON.stringify(lockfile)}`);
       if (context && context.includes('axios')) {
         printWarning(`Lockfile may reference axios@${ver} (needs verification): ${lockfile}`, lockfile);
+        lockfileHit = true;
       }
     }
+  }
+
+  if (lockfiles.length === 0) {
+    printOk('No lockfiles found in scan roots');
+  } else if (!lockfileHit) {
+    printOk(`${lockfiles.length} lockfiles scanned — all clean`);
   }
 
   const elapsed = ((Date.now() - startTime) / 1000).toFixed(1);
