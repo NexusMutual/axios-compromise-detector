@@ -664,9 +664,65 @@ function phase2() {
   };
 }
 
-function phase3(_scanRoots) {
+function phase3(scanRoots) {
   console.log('[Phase 3] Scanning filesystem...');
-  printOk('Phase 3 not yet implemented');
+  const startTime = Date.now();
+
+  const MB50 = 50 * 1024 * 1024;
+  const quotedRoots = scanRoots.map(r => JSON.stringify(r)).join(' ');
+  const pruneClause = PRUNE_DIRS.map(d => `-path ${JSON.stringify('*/' + d)} -prune`).join(' -o ');
+
+  function findExec(searchExpr) {
+    const cmd = `find -P ${quotedRoots} ${pruneClause} -o ${searchExpr} -print 2>/dev/null`;
+    try {
+      return execSync(cmd, { encoding: 'utf8', timeout: 120000, maxBuffer: MB50 }).trim();
+    } catch (err) {
+      if (err.message && err.message.includes('maxBuffer')) {
+        printNotice('Phase 3 scan output exceeded buffer limit — scan may be incomplete.');
+        return (err.stdout || '').trim();
+      }
+      return '';
+    }
+  }
+
+  // Pass 1: directory search
+  console.log('  Scanning for plain-crypto-js directories...');
+  const dirOutput = findExec('-type d \\( -name "plain-crypto-js" -o -name "plain-crypto-js@*" \\)');
+  if (dirOutput) {
+    for (const dir of dirOutput.split('\n').filter(Boolean)) {
+      printHigh(`plain-crypto-js directory found: ${dir}`, dir);
+      if (safeStat(path.join(dir, 'setup.js'))) {
+        printCritical(`setup.js payload present in: ${dir}`, dir);
+      }
+    }
+  }
+
+  // Pass 2: lockfile search
+  console.log('  Scanning lockfiles for compromised versions...');
+  const lockOutput = findExec('-type f \\( -name "package-lock.json" -o -name "pnpm-lock.yaml" -o -name "yarn.lock" -o -name "bun.lock" \\)');
+  const lockfiles = lockOutput ? lockOutput.split('\n').filter(Boolean) : [];
+
+  const primaryTargets = ['plain-crypto-js', ...Object.keys(MALICIOUS_SHASUMS)];
+  for (const lockfile of lockfiles) {
+    for (const target of primaryTargets) {
+      const hit = safeExec(`grep -F -l ${JSON.stringify(target)} ${JSON.stringify(lockfile)}`);
+      if (hit) {
+        printWarning(`Lockfile references ${target}: ${lockfile}`, lockfile);
+      }
+    }
+  }
+
+  for (const lockfile of lockfiles) {
+    for (const ver of ['1.14.1', '0.30.4']) {
+      const context = safeExec(`grep -F -B5 -A5 ${JSON.stringify(ver)} ${JSON.stringify(lockfile)}`);
+      if (context && context.includes('axios')) {
+        printWarning(`Lockfile may reference axios@${ver} (needs verification): ${lockfile}`, lockfile);
+      }
+    }
+  }
+
+  const elapsed = ((Date.now() - startTime) / 1000).toFixed(1);
+  console.log(`  Phase 3 completed in ${elapsed}s`);
   console.log();
 }
 
